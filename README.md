@@ -4,6 +4,8 @@ An n8n workflow that publishes a public Google Calendar as events on a WordPress
 
 I built it in November 2025 for the website of Junge Liberale Berlin, so that the team only had to maintain one calendar. It was switched off when the site moved from WordPress to a custom CMS. This is a cleaned-up export of the last version: the calendar ID, the domain and the credential references are replaced or removed.
 
+![The workflow on the n8n canvas](workflow.png)
+
 ## How it works
 
 | Node | What it does |
