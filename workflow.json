@@ -1,0 +1,227 @@
+{
+  "name": "GCal -> Wordpress",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "https://calendar.google.com/calendar/ical/YOUR_CALENDAR_ID/public/basic.ics",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2656,
+        240
+      ],
+      "id": "bae58070-5d12-402b-8bb8-d3705f982911",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0c6f302e-596e-4d24-ae69-7e09f8ae9dfa",
+              "leftValue": "={{ $json.end }}",
+              "rightValue": "={{ $now }}",
+              "operator": {
+                "type": "dateTime",
+                "operation": "after"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        3024,
+        240
+      ],
+      "id": "52eef383-8d24-4437-be00-d4f039496b59",
+      "name": "Filter"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR-SITE.example/wp-json/wp/v2/event",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "wordpressApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "_fields",
+              "value": "id"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2304,
+        240
+      ],
+      "id": "40328ca3-095a-4955-9a4c-d7b3b0b6290d",
+      "name": "GET"
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://YOUR-SITE.example/wp-json/wp/v2/event/{{ $json.id }}?force=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "wordpressApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2464,
+        240
+      ],
+      "id": "3cbfe964-0351-4037-9a55-d165e884bd80",
+      "name": "DELETE"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-SITE.example/wp-json/wp/v2/event",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "wordpressApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"title\": {{ JSON.stringify($json.title) }},\n  \"status\": \"publish\",\n  \"meta\": {\n    \"ics_uid\": {{ JSON.stringify($json.uid) }},\n    \"event_date\": {{ $json.event_date }},\n    \"event_date_end\": {{ $json.event_date_end }},\n    \"event_location\": {{ JSON.stringify($json.event_location ?? '') }}\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3232,
+        240
+      ],
+      "id": "8d295ebe-43e6-4a87-83ee-a6b93c91cc7f",
+      "name": "POST"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get raw ICS text from the first incoming item\nconst raw = $input.first().json.data;\n\n// Helper functions\nfunction unfoldLines(text) {\n  return text.replace(/\\r\\n[ \\t]/g, '');\n}\n\nfunction unescapeICS(v = '') {\n  return v\n    .replace(/\\\\n/g, '\\n')\n    .replace(/\\\\,/g, ',')\n    .replace(/\\\\;/g, ';')\n    .replace(/\\\\\\\\/g, '\\\\');\n}\n\nfunction parseBlock(block) {\n  const obj = {};\n  const lines = block.split(/\\r?\\n/);\n  for (const line of lines) {\n    if (!line || line.startsWith('BEGIN') || line.startsWith('END')) continue;\n    const idx = line.indexOf(':');\n    if (idx === -1) continue;\n\n    const left = line.slice(0, idx);\n    const value = line.slice(idx + 1);\n\n    // Separate property name from parameters\n    const [rawProp, ...paramParts] = left.split(';');\n    const prop = rawProp.toUpperCase();\n    const params = {};\n    for (const p of paramParts) {\n      const [k, v] = p.split('=');\n      if (k && v) params[k.toUpperCase()] = v;\n    }\n\n    // Store raw value under the base key (DTSTART, DTEND, SUMMARY, …)\n    obj[prop] = value;\n\n    // Key parameters as separate fields (TZID, VALUE, etc.)\n    if (params.TZID) obj[`${prop}_TZID`] = params.TZID;\n    if (params.VALUE) obj[`${prop}_VALUE`] = params.VALUE; // e.g. VALUE=DATE\n  }\n  return obj;\n}\n\n// Pad helper for formatting (still handy if you later want a string)\nfunction pad2(n) {\n  return String(n).padStart(2, '0');\n}\n\n// Convert ICS date/time to Unix timestamp (seconds since epoch)\n// dt: raw ICS datetime string (e.g. 20180519T150000Z, 20180519, ...)\n// valueType: \"DATE\" for all-day (VALUE=DATE), otherwise treat as date-time\n// hasTzid: true if the original property had a TZID param\nfunction icsToUnix(dt, valueType, hasTzid) {\n  if (!dt) return null;\n\n  let date;\n  let isUtc = false;\n\n  if (valueType === 'DATE') {\n    // All-day event: YYYYMMDD\n    if (!/^\\d{8}$/.test(dt)) return null;\n\n    const Y = dt.slice(0, 4);\n    const M = dt.slice(4, 6);\n    const D = dt.slice(6, 8);\n\n    // Use UTC midnight to keep the date stable\n    date = new Date(Date.UTC(\n      Number(Y),\n      Number(M) - 1,\n      Number(D),\n      0, 0, 0,\n    ));\n    isUtc = true;\n  } else {\n    // Date-time: e.g. 20180519T150000Z or 20180519T150000\n    const hasZ = dt.endsWith('Z');\n    const core = hasZ ? dt.slice(0, -1) : dt;\n\n    // Basic validation: YYYYMMDDTHHMMSS\n    if (!/^\\d{8}T\\d{6}$/.test(core)) return null;\n\n    const Y  = core.slice(0, 4);\n    const M  = core.slice(4, 6);\n    const D  = core.slice(6, 8);\n    const h  = core.slice(9, 11);\n    const mi = core.slice(11, 13);\n    const s  = core.slice(13, 15);\n\n    if (hasZ) {\n      // UTC time\n      date = new Date(Date.UTC(\n        Number(Y),\n        Number(M) - 1,\n        Number(D),\n        Number(h),\n        Number(mi),\n        Number(s),\n      ));\n      isUtc = true;\n    } else {\n      // Floating local time (server's local time)\n      date = new Date(\n        Number(Y),\n        Number(M) - 1,\n        Number(D),\n        Number(h),\n        Number(mi),\n        Number(s),\n      );\n      isUtc = false;\n    }\n  }\n\n  if (Number.isNaN(date.getTime())) {\n    return null;\n  }\n\n  const baseSeconds = Math.floor(date.getTime() / 1000);\n\n  // Add +3600 only when TZID is missing *and* it's not an all-day DATE\n  if (!hasTzid && valueType !== 'DATE') {\n    return baseSeconds + 3600;\n  }\n\n  return baseSeconds;\n}\n// Unfold and split ICS into VEVENT blocks\nconst unfolded = unfoldLines(raw);\nconst vevents = unfolded\n  .split('BEGIN:VEVENT')\n  .slice(1)\n  .map(s => s.split('END:VEVENT')[0]);\n\n// Build n8n items\nconst results = vevents.map(block => {\n  const o = parseBlock(block);\n\n  // Unescape and apply \"Ort folgt\" fallback for location\n  const rawLocation = unescapeICS(o['LOCATION'] || '');\n  const finalLocation =\n    rawLocation && rawLocation.trim() !== '' ? rawLocation : 'Ort folgt';\n\n  const item = {\n    json: {\n      uid: o['UID'] || null,\n      title: unescapeICS(o['SUMMARY'] || ''),\n      description: unescapeICS(o['DESCRIPTION'] || ''),\n      location: finalLocation,\n      start: o['DTSTART'] || null,\n      start_tzid: o['DTSTART_TZID'] || null,\n      end: o['DTEND'] || null,\n      end_tzid: o['DTEND_TZID'] || null,\n      all_day: (o['DTSTART_VALUE'] === 'DATE') || false,\n    }\n  };\n\n  // WordPress-style fields as Unix timestamps\n   // WordPress-style fields as Unix timestamps\n  item.json.event_date = icsToUnix(\n    item.json.start,\n    o['DTSTART_VALUE'],\n    !!o['DTSTART_TZID']   // <- hasTzid\n  );\n\n  item.json.event_date_end = icsToUnix(\n    item.json.end,\n    o['DTEND_VALUE'],\n    !!o['DTEND_TZID']     // <- hasTzid\n  );\n\n  item.json.event_location = finalLocation;\n\n  return item;\n});\n\nreturn results;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2832,
+        240
+      ],
+      "id": "c1f067ef-2e1b-40e6-8860-bee68cc29858",
+      "name": "Transform data"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        2096,
+        240
+      ],
+      "id": "69e20c6a-ad97-425f-9cda-dbf814ea0dae",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "connections": {
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Transform data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter": {
+      "main": [
+        [
+          {
+            "node": "POST",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET": {
+      "main": [
+        [
+          {
+            "node": "DELETE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DELETE": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transform data": {
+      "main": [
+        [
+          {
+            "node": "Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "GET",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
